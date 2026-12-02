@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Bubbles</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="app.js" type="module"></script>
+</head>
+<body>
+  <div class="traffic">
+    <button class="close" data-win="hide" title="Close"><svg viewBox="0 0 8 8"><path d="M1.5 1.5l5 5M6.5 1.5l-5 5"/></svg></button>
+    <button class="min" data-win="minimize" title="Minimize"><svg viewBox="0 0 8 8"><path d="M1.2 4h5.6"/></svg></button>
+    <button class="max" data-win="toggleMaximize" title="Zoom"><svg viewBox="0 0 8 8"><path d="M2 6V2.6L5.4 6zM6 2v3.4L2.6 2z" fill="rgba(0,0,0,.55)" stroke="none"/></svg></button>
+  </div>
+
+  <section class="connect" id="connect" hidden>
+    <form class="card" id="connect-form">
+      <img src="icon.png" alt="">
+      <h1>Welcome to Bubbles</h1>
+      <p>Connect to the BlueBubbles Server on your Mac.</p>
+      <input id="server-url" placeholder="http://adams-macbook-pro:1234" spellcheck="false" autocomplete="off">
+      <input id="server-password" type="password" placeholder="Server password" autocomplete="off">
+      <button class="primary" id="connect-btn" type="submit">Connect</button>
+      <div class="error" id="connect-error"></div>
+      <div class="note">Your password is stored in KWallet.<br>Use the Mac's Tailscale address.</div>
+    </form>
+  </section>
+
+  <main class="window" id="window" hidden>
+    <aside class="sidebar" data-tauri-drag-region>
+      <div class="sidebar-top" data-tauri-drag-region>
+        <button class="icon-btn" id="sign-out" title="Disconnect">
+          <svg viewBox="0 0 24 24"><path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 17l5-5-5-5M15 12H4"/></svg>
+        </button>
+      </div>
+      <label class="search">
+        <svg viewBox="0 0 16 16"><circle cx="7" cy="7" r="5"/><path d="M11 11l3.5 3.5"/></svg>
+        <input id="search" placeholder="Search" spellcheck="false">
+      </label>
+      <nav class="chat-list" id="chat-list"></nav>
+    </aside>
+
+    <section class="conversation" id="conversation">
+      <header class="conv-header" data-tauri-drag-region id="conv-header"></header>
+      <div class="messages" id="messages"></div>
+      <div class="empty" id="empty">Select a conversation</div>
+      <footer class="composer" id="composer" hidden>
+        <button class="attach" id="attach" title="Add attachment"><svg viewBox="0 0 14 14"><path d="M7 2v10M2 7h10"/></svg></button>
+        <div class="field">
+          <div class="pending-files" id="pending-files"></div>
+          <div class="row">
+            <textarea id="input" rows="1" placeholder="iMessage"></textarea>
+            <button class="send" id="send" title="Send"><svg viewBox="0 0 12 12"><path d="M6 10.5V1.8M2.2 5.4L6 1.6l3.8 3.8"/></svg></button>
+          </div>
+        </div>
+      </footer>
+    </section>
+  </main>
+</body>
+</html>

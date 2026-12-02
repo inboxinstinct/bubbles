@@ -1,0 +1,78 @@
+//! Live updates from BlueBubbles Server over Socket.IO.
+//!
+//! The server pushes raw objects (no envelope, no encryption) for new and updated messages, read
+//! status and group changes. We forward the ones the UI uses as a single `bb` event, so the web
+//! side never talks to the server and never sees the password.
+
+use futures_util::FutureExt;
+use rust_socketio::{
+    asynchronous::{Client as SocketClient, ClientBuilder},
+    Event, Payload, TransportType,
+};
+use serde_json::{json, Value};
+use tauri::{AppHandle, Emitter};
+
+/// Events the UI cares about; everything else (FaceTime, Find My, backups…) is ignored.
+const FORWARDED: &[&str] = &[
+    "new-message",
+    "updated-message",
+    "message-send-error",
+    "typing-indicator",
+    "chat-read-status-changed",
+    "group-name-change",
+    "participant-added",
+    "participant-removed",
+    "participant-left",
+    "group-icon-changed",
+    "group-icon-removed",
+];
+
+pub struct Handle(SocketClient);
+
+impl Handle {
+    pub async fn close(self) {
+        let _ = self.0.disconnect().await;
+    }
+}
+
+pub async fn connect(app: AppHandle, client: &crate::api::Client) -> Result<Handle, String> {
+    let mut url = client.base().clone();
+    // Socket.IO accepts the password as `guid` or `password` in the handshake query
+    url.query_pairs_mut().append_pair("guid", client.password());
+
+    let socket = ClientBuilder::new(url.as_str())
+        .transport_type(TransportType::Websocket)
+        .reconnect(true)
+        .reconnect_on_disconnect(true)
+        .reconnect_delay(1_000, 30_000)
+        .max_reconnect_attempts(u8::MAX)
+        .on_any(move |event, payload, _| {
+            let app = app.clone();
+            async move { forward(&app, event, payload) }.boxed()
+        })
+        .connect()
+        .await
+        // The library's errors can include the URL, which has the password in it
+        .map_err(|_| "Live updates couldn't connect to the server".to_string())?;
+    Ok(Handle(socket))
+}
+
+fn forward(app: &AppHandle, event: Event, payload: Payload) {
+    let (kind, data) = match event {
+        Event::Connect => ("connected", Value::Null),
+        Event::Close | Event::Error => ("disconnected", Value::Null),
+        Event::Custom(name) if FORWARDED.contains(&name.as_str()) => {
+            let data = match payload {
+                Payload::Text(mut values) if !values.is_empty() => values.swap_remove(0),
+                _ => Value::Null,
+            };
+            return emit(app, &name, data);
+        }
+        _ => return,
+    };
+    emit(app, kind, data)
+}
+
+fn emit(app: &AppHandle, kind: &str, data: Value) {
+    let _ = app.emit("bb", json!({ "type": kind, "data": data }));
+}

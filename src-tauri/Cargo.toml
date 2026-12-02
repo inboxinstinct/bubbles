@@ -1,0 +1,44 @@
+[package]
+name = "bubbles"
+version = "0.1.0"
+description = "iMessage client for Linux, backed by a BlueBubbles Server"
+edition = "2021"
+license = "MIT"
+
+[lib]
+name = "bubbles_lib"
+crate-type = ["rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-notification = "2"
+tauri-plugin-opener = "2"
+tauri-plugin-dialog = "2"
+tauri-plugin-single-instance = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "stream"] }
+rust_socketio = { version = "0.6", features = ["async"] }
+futures-util = "0.3"
+keyring = { version = "3", features = ["async-secret-service", "tokio", "crypto-rust"] }
+url = "2"
+percent-encoding = "2"
+uuid = { version = "1", features = ["v4"] }
+log = "0.4"
+env_logger = "0.11"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.18"
+gdkwayland-sys = "0.18"
+wayland-backend = { version = "0.3", features = ["client_system"] }
+wayland-client = "0.31"
+wayland-protocols-plasma = { version = "0.3", features = ["client"] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
