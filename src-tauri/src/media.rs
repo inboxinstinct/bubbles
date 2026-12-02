@@ -8,6 +8,13 @@
 use std::path::PathBuf;
 use tauri::{http, Manager, Runtime, UriSchemeContext, UriSchemeResponder};
 
+/// Media the server couldn't provide (e.g. photos offloaded to iCloud on the Mac, which only the
+/// Private API can re-download). Remembered for this session so redraws don't refetch them.
+fn missing() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
+    static MISSING: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> = std::sync::OnceLock::new();
+    MISSING.get_or_init(Default::default)
+}
+
 fn cache_dir() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_CACHE_HOME")
         .map(PathBuf::from)
@@ -56,6 +63,9 @@ pub fn handle<R: Runtime>(ctx: UriSchemeContext<'_, R>, request: http::Request<V
 
         let cache_key = key(&[&kind, &id, &thumb.map(|t| t.to_string()).unwrap_or_default()]);
         let cached = cache_dir().map(|d| (d.join(&cache_key), d.join(format!("{cache_key}.type"))));
+        if missing().lock().unwrap().contains(&cache_key) {
+            return respond(responder, 404, "text/plain", vec![]);
+        }
         if let Some((file, typefile)) = &cached {
             if let (Ok(body), Ok(ctype)) = (tokio::fs::read(file).await, tokio::fs::read_to_string(typefile).await) {
                 return respond(responder, 200, &ctype, body);
@@ -79,6 +89,7 @@ pub fn handle<R: Runtime>(ctx: UriSchemeContext<'_, R>, request: http::Request<V
                 respond(responder, 200, &ctype, body)
             }
             Err(e) => {
+                missing().lock().unwrap().insert(cache_key);
                 log::warn!("media {kind}: {e}");
                 respond(responder, 404, "text/plain", vec![])
             }

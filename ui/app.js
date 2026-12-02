@@ -372,7 +372,14 @@ function bubbleFor(m, reactions) {
       const w = a.width && a.height ? Math.min(320, a.width) : null;
       const style = w ? `aspect-ratio:${a.width}/${a.height};width:${w}px` : null;
       parts.push(h("div", { class: "attachment" },
-        h("img", { src: media("att", a.guid, 640), loading: "lazy", alt: a.transferName || "", style, onclick: () => lightbox(a) })));
+        h("img", {
+          src: media("att", a.guid, 640), loading: "lazy", alt: a.transferName || "", style,
+          onclick: () => lightbox(a),
+          // The Mac doesn't have the file (offloaded to iCloud); only the Private API can fetch it
+          onerror: (e) => e.target.replaceWith(h("div", { class: "missing" },
+            svg('<svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.5" cy="10" r="1.5"/><path d="M21 16l-5-5-8 8"/></svg>'),
+            "Photo not on Mac")),
+        })));
     } else {
       parts.push(h("div", { class: "attachment" },
         h("div", { class: "file", onclick: () => invoke("open_attachment", { guid: a.guid, name: a.transferName || "attachment" }).catch(toast) },
@@ -574,7 +581,10 @@ function toast(text) {
 }
 
 function messageChat(m) {
-  return m.chats?.[0]?.guid;
+  if (m.chats?.[0]?.guid) return m.chats[0].guid;
+  // Updates without chat info: find the conversation that already has this message
+  for (const [guid, c] of state.convos) if (c.byGuid.has(m.guid) || c.byGuid.has(m.tempGuid)) return guid;
+  return null;
 }
 
 function notifyFor(chatGuid, m) {
@@ -673,7 +683,6 @@ async function start(serverUrl, password) {
   $("window").hidden = false;
   await loadContacts();
   await loadChats();
-  if (!info.live) toast("Live updates are offline; reconnecting…");
 }
 
 $("connect-form").addEventListener("submit", async (e) => {

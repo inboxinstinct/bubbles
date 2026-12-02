@@ -35,29 +35,26 @@ pub async fn connect(app: AppHandle, state: State<'_, AppState>, server_url: Str
     settings::save_config(&settings::Config { server_url: client.base().to_string() })?;
     settings::save_password(password).await?;
 
-    if let Some(old) = state.socket.lock().await.take() {
-        old.close().await;
-    }
+    stop_socket(&state).await;
     *state.client.write().await = Some(client.clone());
-    let sock = socket::connect(app, &client).await;
-    let live = sock.is_ok();
-    if let Ok(s) = sock {
-        *state.socket.lock().await = Some(s);
-    }
+    *state.socket_task.lock().await = Some(socket::spawn(app, client));
 
     let private_api = info["private_api"].as_bool().unwrap_or(false) && info["helper_connected"].as_bool().unwrap_or(false);
-    Ok(json!({
-        "privateApi": private_api,
-        "serverVersion": info["server_version"],
-        "live": live,
-    }))
+    Ok(json!({ "privateApi": private_api, "serverVersion": info["server_version"] }))
+}
+
+async fn stop_socket(state: &State<'_, AppState>) {
+    if let Some(task) = state.socket_task.lock().await.take() {
+        task.abort();
+    }
+    if let Some(s) = state.socket.lock().await.take() {
+        s.close().await;
+    }
 }
 
 #[tauri::command]
 pub async fn disconnect(state: State<'_, AppState>) -> R<()> {
-    if let Some(s) = state.socket.lock().await.take() {
-        s.close().await;
-    }
+    stop_socket(&state).await;
     *state.client.write().await = None;
     settings::forget_password().await;
     Ok(())

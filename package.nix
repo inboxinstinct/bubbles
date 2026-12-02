@@ -45,6 +45,14 @@ rustPlatform.buildRustPackage {
     gsettings-desktop-schemas
   ];
 
+  # Plasma finds the taskbar icon by matching the window's Wayland app_id (set in lib.rs) to the
+  # desktop file's name, so the file must be named after it
+  postInstall = ''
+    mv $out/share/applications/Bubbles.desktop $out/share/applications/app.bubbles.Bubbles.desktop
+    substituteInPlace $out/share/applications/app.bubbles.Bubbles.desktop \
+      --replace-fail "StartupWMClass=bubbles" "StartupWMClass=app.bubbles.Bubbles"
+  '';
+
   meta = {
     description = "iMessage client for Linux, backed by a BlueBubbles Server";
     license = lib.licenses.mit;

@@ -15,6 +15,7 @@ use tauri::{
 pub struct AppState {
     pub client: tokio::sync::RwLock<Option<api::Client>>,
     pub socket: tokio::sync::Mutex<Option<socket::Handle>>,
+    pub socket_task: tokio::sync::Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
     #[cfg(target_os = "linux")]
     blur: std::sync::Mutex<Option<blur::Blur>>,
 }
@@ -29,10 +30,13 @@ fn show_main(app: &AppHandle) {
 
 /// Keep KWin's blur region matching the window's current size and shape.
 #[cfg(target_os = "linux")]
-fn update_blur(window: &tauri::Window) {
+fn update_blur(window: &tauri::Window, size: Option<tauri::PhysicalSize<u32>>) {
     use gtk::prelude::*;
     let Ok(gtk_window) = window.gtk_window() else { return };
-    let Some(gdk_window) = gtk_window.window() else { return };
+    // The resize event carries the new size; GTK's own may still be the old one at this point
+    let Some(size) = size.or_else(|| window.inner_size().ok()) else { return };
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let (w, h) = ((size.width as f64 / scale).round() as i32, (size.height as f64 / scale).round() as i32);
     let state = window.state::<AppState>();
     let mut blur = state.blur.lock().unwrap();
     if blur.is_none() {
@@ -40,13 +44,18 @@ fn update_blur(window: &tauri::Window) {
     }
     if let Some(b) = blur.as_ref() {
         let rounded = !window.is_maximized().unwrap_or(false);
-        b.set_size(gdk_window.width(), gdk_window.height(), rounded);
+        b.set_size(w, h, rounded);
         gtk_window.queue_draw();
     }
 }
 
 pub fn run() {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("bubbles=info")).init();
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("bubbles_lib=info")).init();
+    // GTK uses the program name as the Wayland app_id, which Plasma matches to a .desktop file for
+    // the taskbar icon. Under the Nix wrapper that name would be `.bubbles-wrapped`. (Tauri's
+    // `enableGTKAppId` would also claim a D-Bus name and clash with the single-instance plugin.)
+    #[cfg(target_os = "linux")]
+    gtk::glib::set_prgname(Some("app.bubbles.Bubbles"));
 
     tauri::Builder::default()
         // A second launch (e.g. from the app menu while hidden in the tray) brings the window back
@@ -57,6 +66,7 @@ pub fn run() {
         .manage(AppState {
             client: Default::default(),
             socket: Default::default(),
+            socket_task: Default::default(),
             #[cfg(target_os = "linux")]
             blur: Default::default(),
         })
@@ -101,7 +111,7 @@ pub fn run() {
             let window = app.get_webview_window("main").unwrap();
             window.show()?;
             #[cfg(target_os = "linux")]
-            update_blur(&window.as_ref().window());
+            update_blur(&window.as_ref().window(), None);
 
             Ok(())
         })
@@ -112,7 +122,9 @@ pub fn run() {
                 let _ = window.hide();
             }
             #[cfg(target_os = "linux")]
-            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => update_blur(window),
+            WindowEvent::Resized(size) => update_blur(window, Some(*size)),
+            #[cfg(target_os = "linux")]
+            WindowEvent::ScaleFactorChanged { .. } => update_blur(window, None),
             _ => {}
         })
         .run(tauri::generate_context!())

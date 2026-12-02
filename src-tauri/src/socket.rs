@@ -10,7 +10,8 @@ use rust_socketio::{
     Event, Payload, TransportType,
 };
 use serde_json::{json, Value};
-use tauri::{AppHandle, Emitter};
+use std::time::Duration;
+use tauri::{AppHandle, Emitter, Manager};
 
 /// Events the UI cares about; everything else (FaceTime, Find My, backups…) is ignored.
 const FORWARDED: &[&str] = &[
@@ -35,7 +36,29 @@ impl Handle {
     }
 }
 
-pub async fn connect(app: AppHandle, client: &crate::api::Client) -> Result<Handle, String> {
+/// Keep trying to open the live connection until it works (the Mac may be asleep or Tailscale
+/// down at startup); once open, the library handles reconnects itself.
+pub fn spawn(app: AppHandle, client: crate::api::Client) -> tauri::async_runtime::JoinHandle<()> {
+    tauri::async_runtime::spawn(async move {
+        let mut delay = Duration::from_secs(2);
+        loop {
+            match connect(app.clone(), &client).await {
+                Ok(handle) => {
+                    *app.state::<crate::AppState>().socket.lock().await = Some(handle);
+                    return;
+                }
+                Err(e) => {
+                    log::warn!("socket: {e}; retrying in {}s", delay.as_secs());
+                    emit(&app, "disconnected", Value::Null);
+                    tokio::time::sleep(delay).await;
+                    delay = (delay * 2).min(Duration::from_secs(60));
+                }
+            }
+        }
+    })
+}
+
+async fn connect(app: AppHandle, client: &crate::api::Client) -> Result<Handle, String> {
     let mut url = client.base().clone();
     // Socket.IO accepts the password as `guid` or `password` in the handshake query
     url.query_pairs_mut().append_pair("guid", client.password());
@@ -53,7 +76,7 @@ pub async fn connect(app: AppHandle, client: &crate::api::Client) -> Result<Hand
         .connect()
         .await
         // The library's errors can include the URL, which has the password in it
-        .map_err(|_| "Live updates couldn't connect to the server".to_string())?;
+        .map_err(|e| e.to_string().replace(client.password(), "***"))?;
     Ok(Handle(socket))
 }
 
@@ -66,10 +89,15 @@ fn forward(app: &AppHandle, event: Event, payload: Payload) {
                 Payload::Text(mut values) if !values.is_empty() => values.swap_remove(0),
                 _ => Value::Null,
             };
+            log::debug!(
+                "socket {name}: guid={} delivered={} read={}",
+                data["guid"], data["dateDelivered"], data["dateRead"]
+            );
             return emit(app, &name, data);
         }
         _ => return,
     };
+    log::info!("socket {kind}");
     emit(app, kind, data)
 }
 
