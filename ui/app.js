@@ -294,7 +294,7 @@ function bumpChat(chatGuid, msg) {
 // ── Conversation ─────────────────────────────────────────────────
 
 function convo(guid) {
-  if (!state.convos.has(guid)) state.convos.set(guid, { msgs: [], byGuid: new Map(), done: false, loading: false });
+  if (!state.convos.has(guid)) state.convos.set(guid, { msgs: [], byGuid: new Map(), nodes: new Map(), rendered: false, done: false, loading: false });
   return state.convos.get(guid);
 }
 
@@ -408,12 +408,29 @@ function reactionBadges(reactions) {
     reactions.slice(0, 4).map((r) => h("div", { class: `reaction${r.mine ? " mine" : ""}`, title: r.type }, TAPBACK[r.type] || "•")));
 }
 
-function renderMessages({ stick = false } = {}) {
+// Whether the view should follow new content: true while the user is at (or near) the bottom
+let stuck = true;
+const box = $("messages");
+box.addEventListener("scroll", () => { stuck = box.scrollHeight - box.scrollTop - box.clientHeight < 60; });
+// Photos load after layout; keep the bottom in view while they grow (load doesn't bubble, so capture)
+box.addEventListener("load", () => { if (stuck) box.scrollTop = box.scrollHeight; }, true);
+
+/** Reuse a message's element while nothing visible about it has changed, so its images aren't
+ *  reloaded (collapsing and re-growing the list) and its entrance animation doesn't replay. */
+function cachedNode(c, key, sig, build) {
+  const hit = c.nodes.get(key);
+  if (hit && hit.sig === sig) return hit.el;
+  const el = build();
+  if (!hit && c.rendered) el.classList.add("new"); // only messages that just arrived animate in
+  c.nodes.set(key, { sig, el });
+  return el;
+}
+
+function renderMessages({ stick = false, prepended = false } = {}) {
   const chat = state.chatByGuid.get(state.active);
   const c = convo(state.active);
-  const box = $("messages");
-  const atBottom = stick || box.scrollHeight - box.scrollTop - box.clientHeight < 60;
-  const prevHeight = box.scrollHeight;
+  if (stick) stuck = true;
+  const fromBottom = box.scrollHeight - box.scrollTop;
   const prevTop = box.scrollTop;
 
   const reactions = collectReactions(c.msgs);
@@ -444,18 +461,27 @@ function renderMessages({ stick = false } = {}) {
 
     const cls = ["msg", m.isFromMe ? "out" : "in", first && "first", last && "last",
       chat && isSms(chat) && m.isFromMe && "sms", m._pending && "pending", m.error && "failed"].filter(Boolean).join(" ");
-    const el = h("div", { class: cls });
-    if (group && first && !m.isFromMe) el.append(h("div", { class: "sender" }, nameFor(m.handle?.address, true)));
-    el.append(...bubbleFor(m, reactions.get(m.guid)));
-    if (m.error) el.append(h("div", { class: "error" }, "Not Delivered"));
-    else if (m === lastOut) {
-      let receipt = null;
-      if (m._pending) receipt = "Sending…";
-      else if (m.dateRead && !group) receipt = h("span", {}, h("b", {}, "Read"), " ", timeFmt.format(m.dateRead));
-      else if (m.dateDelivered || m.isDelivered) receipt = "Delivered";
-      if (receipt) el.append(h("div", { class: "receipt" }, receipt));
+    const showSender = group && first && !m.isFromMe;
+    let receipt = null;
+    if (!m.error && m === lastOut) {
+      if (m._pending) receipt = ["Sending…"];
+      else if (m.dateRead && !group) receipt = ["Read", timeFmt.format(m.dateRead)];
+      else if (m.dateDelivered || m.isDelivered) receipt = ["Delivered"];
     }
-    nodes.push(el);
+    const myReactions = reactions.get(m.guid);
+    // Our sends keep their tempGuid after the server confirms them, so the element survives that swap
+    const key = m.tempGuid || m.guid;
+    const sig = JSON.stringify([cls, showSender, m.text, (m.attachments || []).map((a) => a.guid), myReactions, receipt, m.error]);
+    nodes.push(cachedNode(c, key, sig, () => {
+      const el = h("div", { class: cls });
+      if (showSender) el.append(h("div", { class: "sender" }, nameFor(m.handle?.address, true)));
+      el.append(...bubbleFor(m, myReactions));
+      if (m.error) el.append(h("div", { class: "error" }, "Not Delivered"));
+      else if (receipt) {
+        el.append(h("div", { class: "receipt" }, receipt.length > 1 ? h("span", {}, h("b", {}, receipt[0]), " ", receipt[1]) : receipt[0]));
+      }
+      return el;
+    }));
     prev = m;
   });
 
@@ -464,17 +490,20 @@ function renderMessages({ stick = false } = {}) {
   }
 
   box.replaceChildren(...nodes);
-  if (atBottom) box.scrollTop = box.scrollHeight;
-  else box.scrollTop = prevTop + (box.scrollHeight - prevHeight) * (prevTop < 80 ? 1 : 0);
+  c.rendered = true;
+  if (stuck) box.scrollTop = box.scrollHeight;
+  // Older messages went in above: keep what the user was reading in the same place
+  else if (prepended) box.scrollTop = box.scrollHeight - fromBottom;
+  else box.scrollTop = prevTop;
 }
 
-$("messages").addEventListener("scroll", async (e) => {
-  if (e.target.scrollTop > 80 || !state.active) return;
+box.addEventListener("scroll", async () => {
+  if (box.scrollTop > 80 || !state.active) return;
   const guid = state.active;
   const c = convo(guid);
   if (c.loading || c.done) return;
   await loadOlder(guid);
-  if (state.active === guid) renderMessages();
+  if (state.active === guid) renderMessages({ prepended: true });
 });
 
 function lightbox(a) {

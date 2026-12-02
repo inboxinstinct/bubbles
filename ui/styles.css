@@ -254,8 +254,8 @@ body.unfocused .traffic button { background: rgba(255, 255, 255, 0.14); }
   flex-direction: column;
   max-width: 68%;
   margin-top: 2px;
-  animation: pop 0.32s var(--ease);
 }
+.msg.new { animation: pop 0.32s var(--ease); }
 .msg.out { align-self: flex-end; align-items: flex-end; }
 .msg.in { align-self: flex-start; align-items: flex-start; }
 .msg.first { margin-top: 10px; }
