@@ -4,6 +4,9 @@ An iMessage client for Linux, backed by a [BlueBubbles Server](https://bluebubbl
 on a Mac. Dark, translucent, Messages-style UI built with Tauri 2 (Rust + HTML/CSS) for KDE
 Plasma on Wayland.
 
+Not affiliated with or endorsed by Apple or the BlueBubbles project. iMessage is a trademark
+of Apple Inc. Bubbles talks only to your own BlueBubbles Server, never to Apple's servers.
+
 ## Security model
 
 - **Tailnet only.** Bubbles speaks plain `http` to the server's Tailscale address; WireGuard
@@ -36,3 +39,7 @@ Build the package: `nix build`. The flake's `nixpkgs` follows the host's `nixos-
 
 Frosted glass comes from KWin's `org_kde_kwin_blur` protocol, requested on GTK's own Wayland
 surface (`src-tauri/src/blur.rs`).
+
+## License
+
+MIT. See [LICENSE](LICENSE).
