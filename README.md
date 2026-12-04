@@ -4,6 +4,8 @@ An iMessage client for Linux, backed by a [BlueBubbles Server](https://bluebubbl
 on a Mac. Dark, translucent, Messages-style UI built with Tauri 2 (Rust + HTML/CSS) for KDE
 Plasma on Wayland.
 
+![Bubbles showing a conversation and the chat list (demo data)](docs/screenshot.webp)
+
 Not affiliated with or endorsed by Apple or the BlueBubbles project. iMessage is a trademark
 of Apple Inc. Bubbles talks only to your own BlueBubbles Server, never to Apple's servers.
 
