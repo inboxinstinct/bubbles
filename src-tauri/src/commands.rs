@@ -1,7 +1,7 @@
 //! Everything the UI can ask Rust to do. Commands return the server's JSON as-is; the UI owns
 //! presentation, Rust owns the password, the network and the filesystem.
 
-use crate::{api::Client, settings, socket, AppState};
+use crate::{api::Client, settings, socket, staged, AppState};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::DialogExt;
@@ -75,9 +75,11 @@ pub async fn send_text(state: State<'_, AppState>, chat_guid: String, text: Stri
     client(&state).await?.send_text(&chat_guid, &text, &temp_guid).await
 }
 
+/// `id` is a file the user staged in the composer; the UI can't name arbitrary paths.
 #[tauri::command]
-pub async fn send_attachment(state: State<'_, AppState>, chat_guid: String, path: String, temp_guid: String) -> R<Value> {
-    client(&state).await?.send_attachment(&chat_guid, std::path::Path::new(&path), &temp_guid).await
+pub async fn send_attachment(state: State<'_, AppState>, chat_guid: String, id: String, temp_guid: String) -> R<Value> {
+    let file = staged::get(&id).ok_or("That attachment is no longer available")?;
+    client(&state).await?.send_attachment(&chat_guid, &file.path, &file.mime, &temp_guid).await
 }
 
 /// `true` if the Mac marked it read (needs the Private API); the UI tracks read state locally either way.
@@ -97,17 +99,64 @@ pub fn notify(app: AppHandle, title: String, body: String) -> R<()> {
 }
 
 #[tauri::command]
-pub async fn pick_files(app: AppHandle) -> R<Vec<String>> {
+pub async fn pick_files(app: AppHandle) -> R<Vec<Value>> {
     let (tx, rx) = tokio::sync::oneshot::channel();
-    app.dialog().file().set_title("Add Attachment").pick_files(move |files| {
-        let _ = tx.send(files);
-    });
+    app.dialog()
+        .file()
+        .set_title("Add Attachment")
+        .add_filter("Photos & Videos", &["jpg", "jpeg", "png", "gif", "heic", "heif", "webp", "mov", "mp4", "m4v", "webm"])
+        .add_filter("All Files", &["*"])
+        .pick_files(move |files| {
+            let _ = tx.send(files);
+        });
     let files = rx.await.map_err(|e| e.to_string())?.unwrap_or_default();
-    Ok(files
-        .into_iter()
-        .filter_map(|f| f.into_path().ok())
-        .map(|p| p.to_string_lossy().into_owned())
-        .collect())
+    Ok(staged::stage_all(files.into_iter().filter_map(|f| f.into_path().ok())))
+}
+
+/// What a paste should add to the composer: copied files (e.g. from Dolphin) or a copied image.
+/// `None` when the clipboard holds text, which the UI pastes itself. Read through GTK, since
+/// WebKit doesn't hand pasted files or images to the page.
+#[tauri::command]
+pub async fn paste_clipboard(app: AppHandle) -> R<Option<Vec<Value>>> {
+    let (tx, rx) = tokio::sync::oneshot::channel::<Option<Result<Value, String>>>();
+    #[cfg(target_os = "linux")]
+    app.run_on_main_thread(move || {
+        let clipboard = gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD);
+        clipboard.request_uris(move |clipboard, uris| {
+            let paths: Vec<_> = uris
+                .iter()
+                .filter_map(|u| url::Url::parse(u).ok())
+                .filter(|u| u.scheme() == "file")
+                .filter_map(|u| u.to_file_path().ok())
+                .collect();
+            if !paths.is_empty() {
+                let _ = tx.send(Some(Ok(Value::Array(staged::stage_all(paths)))));
+                return;
+            }
+            // Text wins over an image: apps like office suites offer a picture of copied text too
+            clipboard.request_text(move |clipboard, text| {
+                if text.is_some_and(|t| !t.is_empty()) {
+                    let _ = tx.send(None);
+                    return;
+                }
+                clipboard.request_image(move |_, image| {
+                    let result = image.map(|img| {
+                        let png = img.save_to_bufferv("png", &[]).map_err(|e| e.to_string())?;
+                        staged::save_paste(&png, "Pasted Image.png").map(|v| Value::Array(vec![v]))
+                    });
+                    let _ = tx.send(result);
+                });
+            });
+        });
+    })
+    .map_err(|e| e.to_string())?;
+    #[cfg(not(target_os = "linux"))]
+    let _ = (app, tx.send(None));
+    match rx.await.map_err(|e| e.to_string())? {
+        Some(Ok(Value::Array(files))) => Ok(Some(files)),
+        Some(Err(e)) => Err(e),
+        _ => Ok(None),
+    }
 }
 
 /// Links in messages open in the default browser; only web, mail and phone links.

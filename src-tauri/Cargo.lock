@@ -476,6 +476,7 @@ dependencies = [
  "gtk",
  "keyring",
  "log",
+ "mime_guess",
  "percent-encoding",
  "reqwest 0.12.28",
  "rust_socketio",

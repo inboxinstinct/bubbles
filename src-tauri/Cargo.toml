@@ -26,6 +26,7 @@ rust_socketio = { version = "0.6", features = ["async"] }
 futures-util = "0.3"
 keyring = { version = "3", features = ["async-secret-service", "tokio", "crypto-rust"] }
 url = "2"
+mime_guess = "2"
 percent-encoding = "2"
 uuid = { version = "1", features = ["v4"] }
 log = "0.4"

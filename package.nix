@@ -8,6 +8,7 @@
   webkitgtk_4_1,
   libayatana-appindicator,
   gsettings-desktop-schemas,
+  gst_all_1,
 }:
 
 rustPlatform.buildRustPackage {
@@ -43,7 +44,15 @@ rustPlatform.buildRustPackage {
     webkitgtk_4_1
     libayatana-appindicator
     gsettings-desktop-schemas
-  ];
+  ]
+  # WebKit plays video through GStreamer: iPhone videos are QuickTime (good) with H.264 or HEVC
+  # (libav). wrapGAppsHook3 puts these on the plugin path.
+  ++ (with gst_all_1; [
+    gst-plugins-base
+    gst-plugins-good
+    gst-plugins-bad
+    gst-libav
+  ]);
 
   # Plasma finds the taskbar icon by matching the window's Wayland app_id (set in lib.rs) to the
   # desktop file's name, so the file must be named after it

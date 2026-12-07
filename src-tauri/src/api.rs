@@ -144,14 +144,19 @@ impl Client {
         self.post(&["message", "text"], body, Some(SEND_TIMEOUT)).await
     }
 
-    pub async fn send_attachment(&self, chat_guid: &str, path: &std::path::Path, temp_guid: &str) -> Result<Value, String> {
+    pub async fn send_attachment(&self, chat_guid: &str, path: &std::path::Path, mime: &str, temp_guid: &str) -> Result<Value, String> {
         let name = path
             .file_name()
             .and_then(|n| n.to_str())
             .ok_or("Invalid file name")?
             .to_string();
-        let bytes = tokio::fs::read(path).await.map_err(|e| format!("Can't read {name}: {e}"))?;
-        let part = reqwest::multipart::Part::bytes(bytes).file_name(name.clone());
+        // Streamed, so a long video isn't held in memory for the whole upload
+        let file = tokio::fs::File::open(path).await.map_err(|e| format!("Can't read {name}: {e}"))?;
+        let len = file.metadata().await.map_err(|e| format!("Can't read {name}: {e}"))?.len();
+        let part = reqwest::multipart::Part::stream_with_length(reqwest::Body::from(file), len)
+            .file_name(name.clone())
+            .mime_str(mime)
+            .map_err(|e| e.to_string())?;
         let form = reqwest::multipart::Form::new()
             .part("attachment", part)
             .text("chatGuid", chat_guid.to_string())

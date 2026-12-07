@@ -26,7 +26,8 @@ of Apple Inc. Bubbles talks only to your own BlueBubbles Server, never to Apple'
 ## Without the Private API
 
 Works with a stock BlueBubbles Server (SIP left on): chats, history, sending text and
-attachments, delivered/read receipts, incoming tapbacks, notifications. Not available:
+attachments (pick, paste or drag in photos, videos and files; videos and audio play in the app),
+delivered/read receipts, incoming tapbacks, notifications. Not available:
 sending tapbacks, typing indicators, replies/effects, and marking chats read *on the Mac*
 (Bubbles tracks read state locally).
 

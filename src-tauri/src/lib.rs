@@ -5,12 +5,14 @@ mod commands;
 mod media;
 mod settings;
 mod socket;
+mod staged;
 
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Manager, WindowEvent,
+    AppHandle, DragDropEvent, Emitter, Manager, WindowEvent,
 };
+use serde_json::json;
 
 pub struct AppState {
     pub client: tokio::sync::RwLock<Option<api::Client>>,
@@ -57,6 +59,8 @@ pub fn run() {
     #[cfg(target_os = "linux")]
     gtk::glib::set_prgname(Some("app.bubbles.Bubbles"));
 
+    staged::clear_pastes();
+
     tauri::Builder::default()
         // A second launch (e.g. from the app menu while hidden in the tray) brings the window back
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show_main(app)))
@@ -83,6 +87,7 @@ pub fn run() {
             commands::get_contacts,
             commands::notify,
             commands::pick_files,
+            commands::paste_clipboard,
             commands::open_url,
             commands::open_attachment,
         ])
@@ -116,6 +121,16 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| match event {
+            // Files dropped on the window: staged here, so the UI only ever gets ids for them
+            WindowEvent::DragDrop(drop) => {
+                let msg = match drop {
+                    DragDropEvent::Enter { .. } | DragDropEvent::Over { .. } => json!({ "over": true }),
+                    DragDropEvent::Leave => json!({ "over": false }),
+                    DragDropEvent::Drop { paths, .. } => json!({ "over": false, "files": staged::stage_all(paths.clone()) }),
+                    _ => return,
+                };
+                let _ = window.emit("drop", msg);
+            }
             // The close button hides to the tray, so messages keep arriving as notifications
             WindowEvent::CloseRequested { api, .. } => {
                 api.prevent_close();

@@ -30,6 +30,21 @@ function svg(markup) {
   return t.content.firstChild;
 }
 
+/** Make `parent`'s children exactly `nodes`, touching only what moved, so unchanged elements keep
+ *  their layout, images and animations instead of being detached and reinserted. */
+function reconcile(parent, nodes) {
+  let cur = parent.firstChild;
+  for (const n of nodes) {
+    if (n === cur) cur = cur.nextSibling;
+    else parent.insertBefore(n, cur);
+  }
+  while (cur) {
+    const next = cur.nextSibling;
+    cur.remove();
+    cur = next;
+  }
+}
+
 // ── State ────────────────────────────────────────────────────────
 
 const state = {
@@ -40,9 +55,14 @@ const state = {
   convos: new Map(), // chatGuid → { msgs: [], byGuid: Map, done, loading }
   active: null,
   search: "",
-  pendingFiles: [],
+  pendingFiles: [], // staged files: { id, name, mime, size, url }
   typing: new Set(),
 };
+
+// Attachments we sent, by server guid → the local file's URL, so they don't refetch from the Mac
+const localMedia = new Map();
+// Our pending sends that carry a file: tempGuid → local URL
+const sentFiles = new Map();
 
 const store = {
   get(key, fallback) {
@@ -106,7 +126,7 @@ const PERSON = '<svg viewBox="0 0 24 24"><circle cx="12" cy="8.5" r="4.5"/><path
 function avatarFor(address, small = false) {
   const c = contactFor(address);
   const el = h("div", { class: small ? "avatar small" : "avatar" });
-  if (c?.avatar) el.append(h("img", { src: `data:image/jpeg;base64,${c.avatar}`, alt: "" }));
+  if (c?.avatar) el.append(h("img", { src: c.avatar, alt: "", decoding: "async" }));
   else if (c && initials(c.name)) el.append(initials(c.name));
   else el.append(svg(PERSON));
   return el;
@@ -136,14 +156,18 @@ function listTime(ts) {
   return dateFmt.format(ts);
 }
 
-function stamp(ts) {
+function stampDay(ts) {
   const today = startOfDay(Date.now());
-  let day;
-  if (ts >= today) day = "Today";
-  else if (ts >= today - 864e5) day = "Yesterday";
-  else if (ts >= today - 6 * 864e5) day = dayFmt.format(ts);
-  else day = longDateFmt.format(ts);
-  return h("div", { class: "stamp" }, h("b", {}, day), " ", timeFmt.format(ts));
+  if (ts >= today) return "Today";
+  if (ts >= today - 864e5) return "Yesterday";
+  if (ts >= today - 6 * 864e5) return dayFmt.format(ts);
+  return longDateFmt.format(ts);
+}
+
+const stampLabel = (ts) => `${stampDay(ts)} ${timeFmt.format(ts)}`;
+
+function stamp(ts) {
+  return h("div", { class: "stamp" }, h("b", {}, stampDay(ts)), " ", timeFmt.format(ts));
 }
 
 const cleanText = (t) => (t || "").replaceAll(OBJ, "").trim();
@@ -232,25 +256,48 @@ function isUnread(chat) {
   return (m.dateCreated || 0) > (seen[chat.guid] || 0);
 }
 
+// chatGuid → { sig, el }: rows are rebuilt only when something shown in them changes
+const rowCache = new Map();
+
+function chatRow(chat) {
+  const title = chatTitle(chat);
+  const preview = previewText(chat.lastMessage);
+  const time = listTime(chat.lastMessage?.dateCreated);
+  const selected = chat.guid === state.active;
+  const unread = isUnread(chat) && !selected;
+  const sig = [title, preview, time, selected, unread].join("\0");
+  const hit = rowCache.get(chat.guid);
+  if (hit?.sig === sig) return hit.el;
+  const el = h("div", { class: `chat-row${selected ? " selected" : ""}`, onclick: () => openChat(chat.guid) },
+    unread ? h("span", { class: "unread-dot" }) : null,
+    // Keep the avatar element across rebuilds so its photo isn't decoded again
+    hit?.el.querySelector(".avatar") ?? chatAvatar(chat),
+    h("div", { class: "body" },
+      h("div", { class: "line1" },
+        h("span", { class: "name" }, title),
+        h("span", { class: "time" }, time)),
+      h("div", { class: "preview" }, preview)));
+  rowCache.set(chat.guid, { sig, el });
+  return el;
+}
+
 function renderChats() {
-  const list = $("chat-list");
   const q = state.search.toLowerCase();
   const rows = state.chats
     .filter((c) => !q || chatTitle(c).toLowerCase().includes(q) || previewText(c.lastMessage).toLowerCase().includes(q))
-    .map((chat) =>
-      h("div", {
-        class: `chat-row${chat.guid === state.active ? " selected" : ""}`,
-        onclick: () => openChat(chat.guid),
-      },
-        isUnread(chat) && chat.guid !== state.active ? h("span", { class: "unread-dot" }) : null,
-        chatAvatar(chat),
-        h("div", { class: "body" },
-          h("div", { class: "line1" },
-            h("span", { class: "name" }, chatTitle(chat)),
-            h("span", { class: "time" }, listTime(chat.lastMessage?.dateCreated))),
-          h("div", { class: "preview" }, previewText(chat.lastMessage))),
-      ));
-  list.replaceChildren(...rows);
+    .map(chatRow);
+  reconcile($("chat-list"), rows);
+}
+
+/** Contact photos arrive as base64; turn each into a blob URL once rather than putting megabytes
+ *  of data: URIs into the DOM on every render. */
+function blobUrl(base64, type = "image/jpeg") {
+  try {
+    const bytes = Uint8Array.from(atob(base64), (ch) => ch.charCodeAt(0));
+    return URL.createObjectURL(new Blob([bytes], { type }));
+  } catch {
+    return null;
+  }
 }
 
 async function loadChats() {
@@ -266,8 +313,9 @@ async function loadContacts() {
     for (const c of contacts) {
       const name = c.displayName || [c.firstName, c.lastName].filter(Boolean).join(" ") || c.nickname;
       if (!name) continue;
+      const entry = { name, avatar: c.avatar ? blobUrl(c.avatar) : null };
       for (const p of [...(c.phoneNumbers || []), ...(c.emails || [])]) {
-        state.contacts.set(normAddr(p.address), { name, avatar: c.avatar || null });
+        state.contacts.set(normAddr(p.address), entry);
       }
     }
   } catch (e) {
@@ -298,21 +346,35 @@ function convo(guid) {
   return state.convos.get(guid);
 }
 
-/** Insert or replace by guid (or by tempGuid for our optimistic sends); keeps date order. */
-function upsert(c, msg) {
+const byDate = (a, b) => (a.dateCreated || 0) - (b.dateCreated || 0);
+
+/** Insert or replace by guid (or by tempGuid for our optimistic sends); keeps date order unless
+ *  `sort` is false, for batches that sort once at the end. */
+function upsert(c, msg, sort = true) {
+  let resort = false;
   if (msg.tempGuid && c.byGuid.has(msg.tempGuid)) {
     const i = c.msgs.indexOf(c.byGuid.get(msg.tempGuid));
     c.byGuid.delete(msg.tempGuid);
     if (c.byGuid.has(msg.guid)) c.msgs.splice(i, 1);
-    else c.msgs[i] = msg;
+    else {
+      c.msgs[i] = msg;
+      c.byGuid.set(msg.guid, msg);
+      resort = true; // the server's timestamp replaces ours
+    }
   } else if (c.byGuid.has(msg.guid)) {
     const old = c.byGuid.get(msg.guid);
-    c.msgs[c.msgs.indexOf(old)] = { ...old, ...msg };
+    const merged = { ...old, ...msg };
+    c.msgs[c.msgs.indexOf(old)] = merged;
+    c.byGuid.set(msg.guid, merged);
+    resort = merged.dateCreated !== old.dateCreated;
   } else {
+    // Usually the newest message, so appending keeps the order without a sort
+    const last = c.msgs.at(-1);
+    resort = !!last && (msg.dateCreated || 0) < (last.dateCreated || 0);
     c.msgs.push(msg);
+    c.byGuid.set(msg.guid, msg);
   }
-  c.msgs.sort((a, b) => (a.dateCreated || 0) - (b.dateCreated || 0));
-  c.byGuid = new Map(c.msgs.map((m) => [m.guid, m]));
+  if (sort && resort) c.msgs.sort(byDate);
 }
 
 async function loadOlder(guid) {
@@ -324,7 +386,8 @@ async function loadOlder(guid) {
     const page = await invoke("get_messages", { chatGuid: guid, before: before ?? null });
     const fresh = page.filter((m) => !c.byGuid.has(m.guid));
     if (!fresh.length) c.done = true;
-    for (const m of fresh) upsert(c, m);
+    for (const m of fresh) upsert(c, m, false);
+    c.msgs.sort(byDate);
   } finally {
     c.loading = false;
   }
@@ -362,18 +425,58 @@ function renderHeader() {
   );
 }
 
+/** Our own copy of an attachment we sent (or are sending), if we have one. */
+const localSrc = (a) => a.localUrl || localMedia.get(a.guid);
+const srcFor = (a, thumb) => localSrc(a) || media("att", a.guid, thumb);
+
+function fileSize(bytes) {
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+/** Open an attachment with the desktop's default app. */
+function openExternally(a) {
+  if (!a.guid || a.guid.startsWith("local-")) return toast("Still sending; try again in a moment");
+  invoke("open_attachment", { guid: a.guid, name: a.transferName || "attachment" }).catch(toast);
+}
+
+function fileTile(a, kind) {
+  return h("div", { class: "file", onclick: () => openExternally(a) },
+    svg(kind === "Video" || kind === "Audio"
+      ? '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M10 8.5v7l6-3.5z"/></svg>'
+      : '<svg viewBox="0 0 24 24"><path d="M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8z"/><path d="M14 3v5h5"/></svg>'),
+    h("div", {},
+      h("div", { class: "fname" }, a.transferName || kind),
+      h("div", { class: "fsize" }, a.totalBytes ? fileSize(a.totalBytes) : kind)));
+}
+
 function bubbleFor(m, reactions) {
   const text = cleanText(m.text);
   const parts = [];
   for (const a of m.attachments || []) {
     if (a.hideAttachment) continue;
     const kind = fileKind(a);
-    if (kind === "Image") {
+    if (kind === "Video") {
+      // Not loaded until played: a poster frame would mean downloading the whole video
+      const w = a.width && a.height ? Math.min(260, a.width) : null;
+      const style = w ? `aspect-ratio:${a.width}/${a.height};width:${w}px` : null;
+      parts.push(h("div", { class: "attachment" },
+        h("div", { class: "video", style, title: a.transferName || "Video", onclick: () => lightbox(a) },
+          localSrc(a) ? h("video", { src: `${localSrc(a)}#t=0.1`, preload: "metadata", muted: true }) : null,
+          h("div", { class: "play" }, svg('<svg viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z"/></svg>')),
+          a.totalBytes ? h("span", { class: "size" }, fileSize(a.totalBytes)) : null)));
+    } else if (kind === "Audio") {
+      parts.push(h("div", { class: "attachment" },
+        h("audio", {
+          src: srcFor(a), controls: true, preload: "none",
+          onerror: (e) => e.target.replaceWith(fileTile(a, kind)),
+        })));
+    } else if (kind === "Image") {
       const w = a.width && a.height ? Math.min(320, a.width) : null;
       const style = w ? `aspect-ratio:${a.width}/${a.height};width:${w}px` : null;
       parts.push(h("div", { class: "attachment" },
         h("img", {
-          src: media("att", a.guid, 640), loading: "lazy", alt: a.transferName || "", style,
+          src: srcFor(a, 640), loading: "lazy", decoding: "async", alt: a.transferName || "", style,
           onclick: () => lightbox(a),
           // The Mac doesn't have the file (offloaded to iCloud); only the Private API can fetch it
           onerror: (e) => e.target.replaceWith(h("div", { class: "missing" },
@@ -381,14 +484,7 @@ function bubbleFor(m, reactions) {
             "Photo not on Mac")),
         })));
     } else {
-      parts.push(h("div", { class: "attachment" },
-        h("div", { class: "file", onclick: () => invoke("open_attachment", { guid: a.guid, name: a.transferName || "attachment" }).catch(toast) },
-          svg(kind === "Video" || kind === "Audio"
-            ? '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M10 8.5v7l6-3.5z"/></svg>'
-            : '<svg viewBox="0 0 24 24"><path d="M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8z"/><path d="M14 3v5h5"/></svg>'),
-          h("div", {},
-            h("div", { class: "fname" }, a.transferName || kind),
-            h("div", { class: "fsize" }, a.totalBytes ? `${(a.totalBytes / 1024 / 1024).toFixed(1)} MB` : kind)))));
+      parts.push(h("div", { class: "attachment" }, fileTile(a, kind)));
     }
   }
   if (text) {
@@ -438,18 +534,19 @@ function renderMessages({ stick = false, prepended = false } = {}) {
   const group = chat && isGroup(chat);
   const lastOut = [...visible].reverse().find((m) => m.isFromMe && m.itemType !== 2 && !m.itemType);
 
-  const nodes = [h("div", { class: "spacer" })];
-  if (!c.done) nodes.push(h("div", { class: "load-more" }, "Scroll up for earlier messages"));
+  const nodes = [cachedNode(c, "spacer", "", () => h("div", { class: "spacer" }))];
+  if (!c.done) nodes.push(cachedNode(c, "load-more", "", () => h("div", { class: "load-more" }, "Scroll up for earlier messages")));
 
   let prev = null;
   visible.forEach((m, i) => {
     const next = visible[i + 1];
     const ts = m.dateCreated || 0;
     const gap = !prev || ts - (prev.dateCreated || 0) > 60 * 60 * 1000;
-    if (gap) nodes.push(stamp(ts));
+    if (gap) nodes.push(cachedNode(c, `stamp-${ts}`, stampLabel(ts), () => stamp(ts)));
 
     if (m.itemType) {
-      nodes.push(h("div", { class: "system-line" }, systemText(m)));
+      const text = systemText(m);
+      nodes.push(cachedNode(c, m.guid, text, () => h("div", { class: "system-line" }, text)));
       prev = m;
       return;
     }
@@ -471,7 +568,7 @@ function renderMessages({ stick = false, prepended = false } = {}) {
     const myReactions = reactions.get(m.guid);
     // Our sends keep their tempGuid after the server confirms them, so the element survives that swap
     const key = m.tempGuid || m.guid;
-    const sig = JSON.stringify([cls, showSender, m.text, (m.attachments || []).map((a) => a.guid), myReactions, receipt, m.error]);
+    const sig = JSON.stringify([cls, showSender, m.text, (m.attachments || []).map((a) => [a.guid, localSrc(a)]), myReactions, receipt, m.error]);
     nodes.push(cachedNode(c, key, sig, () => {
       const el = h("div", { class: cls });
       if (showSender) el.append(h("div", { class: "sender" }, nameFor(m.handle?.address, true)));
@@ -486,10 +583,10 @@ function renderMessages({ stick = false, prepended = false } = {}) {
   });
 
   if (state.typing.has(state.active)) {
-    nodes.push(h("div", { class: "msg in typing last" }, h("div", { class: "bubble" }, h("i"), h("i"), h("i"))));
+    nodes.push(cachedNode(c, "typing", "", () => h("div", { class: "msg in typing last" }, h("div", { class: "bubble" }, h("i"), h("i"), h("i")))));
   }
 
-  box.replaceChildren(...nodes);
+  reconcile(box, nodes);
   c.rendered = true;
   if (stuck) box.scrollTop = box.scrollHeight;
   // Older messages went in above: keep what the user was reading in the same place
@@ -506,9 +603,29 @@ box.addEventListener("scroll", async () => {
   if (state.active === guid) renderMessages({ prepended: true });
 });
 
+function closeLightbox() {
+  const box = document.querySelector(".lightbox");
+  box?.querySelector("video")?.pause(); // a detached video keeps playing
+  box?.remove();
+}
+
 function lightbox(a) {
-  const box = h("div", { class: "lightbox", onclick: () => box.remove() },
-    h("img", { src: media("att", a.guid), alt: a.transferName || "" }));
+  closeLightbox();
+  let content;
+  if (fileKind(a) === "Video") {
+    const loading = h("div", { class: "lightbox-note" }, "Loading video…");
+    const video = h("video", {
+      src: srcFor(a), controls: true, autoplay: true,
+      onloadeddata: () => loading.remove(),
+      // A codec GStreamer can't decode here: hand it to the desktop's video player
+      onerror: () => { closeLightbox(); toast("Can't play this video here; opening it in your video player"); openExternally(a); },
+    });
+    content = [loading, video];
+  } else {
+    content = [h("img", { src: srcFor(a), alt: a.transferName || "" })];
+  }
+  // Clicks on the video's controls shouldn't close it; anywhere else (or an image) does
+  const box = h("div", { class: "lightbox", onclick: (e) => { if (e.target.tagName !== "VIDEO") closeLightbox(); } }, ...content);
   document.body.append(box);
 }
 
@@ -526,9 +643,22 @@ function optimistic(chatGuid, fields) {
   return guid;
 }
 
+/** Once the server knows our sent file by its guid, keep showing our local copy of it. */
+function rememberLocal(m) {
+  const url = m.tempGuid && sentFiles.get(m.tempGuid);
+  const att = m.attachments?.[0];
+  if (url && att?.guid) {
+    localMedia.set(att.guid, url);
+    sentFiles.delete(m.tempGuid);
+  }
+}
+
 function settle(chatGuid, temp, result) {
   const c = convo(chatGuid);
-  if (result?.guid) upsert(c, { ...result, tempGuid: temp });
+  if (result?.guid) {
+    rememberLocal({ ...result, tempGuid: temp });
+    upsert(c, { ...result, tempGuid: temp });
+  }
   bumpChat(chatGuid, result?.guid ? result : c.byGuid.get(temp));
   if (state.active === chatGuid) renderMessages();
 }
@@ -553,10 +683,11 @@ async function send() {
   renderPending();
   autosize();
 
-  for (const path of files) {
-    const name = path.split("/").at(-1);
-    const temp = optimistic(chatGuid, { text: "", attachments: [{ guid: "local", transferName: name, mimeType: "application/octet-stream" }] });
-    invoke("send_attachment", { chatGuid, path, tempGuid: temp }).then((r) => settle(chatGuid, temp, r), (e) => fail(chatGuid, temp, e));
+  for (const f of files) {
+    const att = { guid: `local-${f.id}`, localUrl: f.url, transferName: f.name, mimeType: f.mime, totalBytes: f.size };
+    const temp = optimistic(chatGuid, { text: "", attachments: [att] });
+    sentFiles.set(temp, f.url);
+    invoke("send_attachment", { chatGuid, id: f.id, tempGuid: temp }).then((r) => settle(chatGuid, temp, r), (e) => fail(chatGuid, temp, e));
   }
   if (text) {
     const temp = optimistic(chatGuid, { text });
@@ -564,22 +695,54 @@ async function send() {
   }
 }
 
+function addPending(files) {
+  if (!state.active || !files?.length) return;
+  state.pendingFiles.push(...files);
+  renderPending();
+  $("input").focus();
+}
+
+function pendingPreview(f) {
+  const kind = fileKind({ mimeType: f.mime });
+  if (kind === "Image") return h("img", { src: f.url, alt: "", decoding: "async" });
+  if (kind === "Video") {
+    return h("div", { class: "vthumb" },
+      h("video", { src: `${f.url}#t=0.1`, preload: "metadata", muted: true }),
+      svg('<svg viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z"/></svg>'));
+  }
+  return null;
+}
+
 function renderPending() {
-  $("pending-files").replaceChildren(...state.pendingFiles.map((p, i) =>
-    h("div", { class: "chip" },
-      h("span", {}, p.split("/").at(-1)),
-      h("button", { title: "Remove", onclick: () => { state.pendingFiles.splice(i, 1); renderPending(); updateSend(); } }, "✕"))));
+  $("pending-files").replaceChildren(...state.pendingFiles.map((f, i) => {
+    const preview = pendingPreview(f);
+    const remove = h("button", { title: "Remove", onclick: () => { state.pendingFiles.splice(i, 1); renderPending(); } }, "✕");
+    return preview
+      ? h("div", { class: "thumb", title: f.name }, preview, remove)
+      : h("div", { class: "chip", title: f.name }, h("span", {}, f.name), h("span", { class: "fsize" }, fileSize(f.size)), remove);
+  }));
   updateSend();
 }
 
 function updateSend() {
-  $("send").classList.toggle("ready", !!$("input").value.trim() || state.pendingFiles.length > 0);
+  const ready = !!$("input").value.trim() || state.pendingFiles.length > 0;
+  const btn = $("send");
+  if (btn.classList.contains("ready") !== ready) btn.classList.toggle("ready", ready);
 }
 
+// Grow the field with its text. Where CSS can do it (field-sizing) there's nothing to do here;
+// otherwise measure only when the text may have changed line count, since measuring forces a
+// layout of the whole conversation.
+const fieldSizing = CSS.supports("field-sizing", "content");
+let lastLength = 0;
 function autosize() {
   const t = $("input");
-  t.style.height = "auto";
-  t.style.height = `${Math.min(t.scrollHeight, 140)}px`;
+  if (!fieldSizing) {
+    const shrank = t.value.length < lastLength;
+    if (shrank) t.style.height = "auto";
+    if (shrank || t.scrollHeight > t.clientHeight) t.style.height = `${Math.min(t.scrollHeight, 140)}px`;
+  }
+  lastLength = t.value.length;
   updateSend();
 }
 
@@ -590,12 +753,29 @@ $("input").addEventListener("keydown", (e) => {
     send();
   }
 });
+// Copied files and images become attachments. WebKit doesn't give the page pasted files, so Rust
+// reads the clipboard; text it leaves to us.
+$("input").addEventListener("paste", async (e) => {
+  e.preventDefault();
+  const text = e.clipboardData?.getData("text/plain") || "";
+  let files = null;
+  try {
+    files = await invoke("paste_clipboard");
+  } catch (err) {
+    toast(err);
+  }
+  if (files?.length) addPending(files);
+  else if (text) document.execCommand("insertText", false, text); // keeps undo working
+});
 $("send").addEventListener("click", send);
 $("attach").addEventListener("click", async () => {
-  const files = await invoke("pick_files");
-  state.pendingFiles.push(...files);
-  renderPending();
+  addPending(await invoke("pick_files"));
   $("input").focus();
+});
+// Files dragged onto the window (Rust stages them and sends their ids)
+listen("drop", ({ payload: { over, files } }) => {
+  $("conversation").classList.toggle("dropping", !!over && !!state.active);
+  if (files?.length) addPending(files);
 });
 
 // ── Live events ──────────────────────────────────────────────────
@@ -631,15 +811,16 @@ function onMessage(m, { isNew }) {
   const c = convo(chatGuid);
   // Our own sends arrive twice (with and without tempGuid); a known guid is just an update
   const known = c.byGuid.has(m.guid) || (m.tempGuid && c.byGuid.has(m.tempGuid));
+  rememberLocal(m);
   upsert(c, m);
-  if (!isReaction(m)) bumpChat(chatGuid, c.byGuid.get(m.guid));
   if (isNew && !known) {
     notifyFor(chatGuid, m);
     if (state.active === chatGuid && document.hasFocus()) markSeen(chatGuid, m.dateCreated);
     state.typing.delete(chatGuid);
   }
+  // Re-renders the chat list (once), after any change to its unread state above
+  if (!isReaction(m)) bumpChat(chatGuid, c.byGuid.get(m.guid));
   if (state.active === chatGuid) renderMessages();
-  renderChats();
 }
 
 let wasDisconnected = false;
@@ -675,7 +856,8 @@ listen("bb", async ({ payload: { type, data } }) => {
         if (state.active) {
           const c = convo(state.active);
           const page = await invoke("get_messages", { chatGuid: state.active, before: null });
-          for (const m of page) upsert(c, m);
+          for (const m of page) upsert(c, m, false);
+          c.msgs.sort(byDate);
           renderMessages();
         }
       }
@@ -696,7 +878,7 @@ appWindow.onFocusChanged(({ payload: focused }) => {
 });
 $("search").addEventListener("input", (e) => { state.search = e.target.value; renderChats(); });
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") document.querySelector(".lightbox")?.remove();
+  if (e.key === "Escape") closeLightbox();
   if (e.ctrlKey && e.key === "f") { e.preventDefault(); $("search").focus(); }
 });
 // Nothing in the window should navigate the webview
@@ -710,8 +892,11 @@ async function start(serverUrl, password) {
   state.privateApi = info.privateApi;
   $("connect").hidden = true;
   $("window").hidden = false;
-  await loadContacts();
-  await loadChats();
+  // Contacts (with their photos) can be slow; show the chats meanwhile and name them after
+  await Promise.all([
+    loadChats(),
+    loadContacts().then(() => { rowCache.clear(); renderChats(); if (state.active) renderHeader(); }),
+  ]);
 }
 
 $("connect-form").addEventListener("submit", async (e) => {
@@ -735,6 +920,8 @@ $("sign-out").addEventListener("click", async () => {
   await invoke("disconnect");
   state.active = null;
   state.convos.clear();
+  state.pendingFiles = [];
+  rowCache.clear();
   $("messages").replaceChildren();
   $("composer").hidden = true;
   $("empty").hidden = false;
