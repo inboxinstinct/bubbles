@@ -806,46 +806,18 @@ $("attach").addEventListener("click", async () => {
   addPending(await invoke("pick_files"));
   $("input").focus();
 });
-// Files dragged onto the window. Rust catches their paths from GTK and stages them like picked
-// files; only drops that aren't files on disk (an image from a browser) are sent as contents.
-// (Tauri's native drop handler is off: it misses drops with current WebKitGTK.) Dropping never
-// navigates.
-let dragDepth = 0;
-const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes("Files");
-const endDrag = () => { dragDepth = 0; $("conversation").classList.remove("dropping"); };
-document.addEventListener("dragenter", (e) => {
-  if (!hasFiles(e)) return;
-  dragDepth++;
-  $("conversation").classList.toggle("dropping", !!state.active);
+// Files dragged onto the window: Rust takes the drag on the GTK side, stages the files by path
+// (like picked ones) and reports here (see drop.rs).
+listen("drop", ({ payload: { over, files } }) => {
+  $("conversation").classList.toggle("dropping", !!over && !!state.active);
+  if (!files) return;
+  if (!files.length) toast("Only files can be attached");
+  else if (!state.active) toast("Open a conversation first");
+  else addPending(files);
 });
-document.addEventListener("dragleave", (e) => {
-  if (hasFiles(e) && --dragDepth <= 0) endDrag();
-});
-document.addEventListener("dragover", (e) => {
-  e.preventDefault();
-  if (e.dataTransfer) e.dataTransfer.dropEffect = state.active && hasFiles(e) ? "copy" : "none";
-});
-document.addEventListener("drop", async (e) => {
-  e.preventDefault();
-  endDrag();
-  const files = [...(e.dataTransfer?.files || [])];
-  if (!state.active) return;
-  const byPath = await invoke("take_drop");
-  if (byPath.length) return addPending(byPath);
-  if (!files.length) return;
-  if (files.some((f) => f.size > 20 * 1024 * 1024)) toast("Adding attachment…");
-  const staged = [];
-  for (const f of files) {
-    try {
-      const bytes = new Uint8Array(await f.arrayBuffer()); // rejects for folders
-      staged.push(await invoke("stage_bytes", bytes, { headers: { "x-file-name": encodeURIComponent(f.name) } }));
-    } catch (err) {
-      toast(`Can't attach ${f.name}`);
-      console.warn("drop", err);
-    }
-  }
-  addPending(staged);
-});
+// Other drags (text, links) reach the page; none of them should navigate it
+document.addEventListener("dragover", (e) => e.preventDefault());
+document.addEventListener("drop", (e) => e.preventDefault());
 
 // ── Live events ──────────────────────────────────────────────────
 

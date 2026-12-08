@@ -234,26 +234,3 @@ pub async fn copy_image(app: AppHandle, state: State<'_, AppState>, guid: String
     rx.await.map_err(|e| e.to_string())?
 }
 
-/// A file dropped on the window, sent as raw bytes with its name in `x-file-name`. WebKit gives
-/// the page dropped files' contents but not their paths.
-#[tauri::command]
-pub async fn stage_bytes(request: tauri::ipc::Request<'_>) -> R<Value> {
-    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
-        return Err("Expected file contents".into());
-    };
-    let name = request
-        .headers()
-        .get("x-file-name")
-        .and_then(|v| v.to_str().ok())
-        .map(|v| percent_encoding::percent_decode_str(v).decode_utf8_lossy().into_owned())
-        .filter(|n| !n.is_empty())
-        .unwrap_or_else(|| "Attachment".into());
-    staged::save_paste(bytes, &name)
-}
-
-/// The files just dropped on the window, staged from their paths like picked files. Empty when
-/// the drop wasn't of files on disk (e.g. an image dragged from a browser).
-#[tauri::command]
-pub fn take_drop() -> Vec<Value> {
-    staged::take_dropped()
-}
