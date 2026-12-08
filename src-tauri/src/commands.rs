@@ -93,8 +93,9 @@ pub async fn get_contacts(state: State<'_, AppState>) -> R<Value> {
     client(&state).await?.contacts().await
 }
 
+/// Async so the D-Bus call runs off the main thread; sync commands block the UI while they run.
 #[tauri::command]
-pub fn notify(app: AppHandle, title: String, body: String) -> R<()> {
+pub async fn notify(app: AppHandle, title: String, body: String) -> R<()> {
     app.notification().builder().title(title).body(body).show().map_err(|e| e.to_string())
 }
 
@@ -161,7 +162,7 @@ pub async fn paste_clipboard(app: AppHandle) -> R<Option<Vec<Value>>> {
 
 /// Links in messages open in the default browser; only web, mail and phone links.
 #[tauri::command]
-pub fn open_url(app: AppHandle, url: String) -> R<()> {
+pub async fn open_url(app: AppHandle, url: String) -> R<()> {
     let parsed = url::Url::parse(&url).map_err(|e| e.to_string())?;
     if !matches!(parsed.scheme(), "http" | "https" | "mailto" | "tel") {
         return Err("Unsupported link".into());
@@ -182,4 +183,53 @@ pub async fn open_attachment(app: AppHandle, state: State<'_, AppState>, guid: S
     let path = dir.join(file_name);
     tokio::fs::write(&path, bytes).await.map_err(|e| e.to_string())?;
     app.opener().open_path(path.to_string_lossy(), None::<&str>).map_err(|e| e.to_string())
+}
+
+/// Download an attachment in its original format and save it where the user picks.
+#[tauri::command]
+pub async fn save_attachment(app: AppHandle, state: State<'_, AppState>, guid: String, name: String) -> R<bool> {
+    let file_name = std::path::Path::new(&name)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("attachment")
+        .to_string();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let mut dialog = app.dialog().file().set_title("Save Attachment").set_file_name(&file_name);
+    if let Ok(dir) = app.path().download_dir() {
+        dialog = dialog.set_directory(dir);
+    }
+    dialog.save_file(move |path| {
+        let _ = tx.send(path);
+    });
+    let Some(path) = rx.await.map_err(|e| e.to_string())?.and_then(|p| p.into_path().ok()) else {
+        return Ok(false); // cancelled
+    };
+    let (bytes, _) = client(&state).await?.download(&guid, None).await?;
+    tokio::fs::write(&path, bytes).await.map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
+/// Put an image attachment on the clipboard, for pasting into other apps.
+#[tauri::command]
+pub async fn copy_image(app: AppHandle, state: State<'_, AppState>, guid: String) -> R<()> {
+    // Downloads come back as JPEG/PNG even for HEIC originals, so GdkPixbuf can read them
+    let (bytes, _) = client(&state).await?.download(&guid, None).await?;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    #[cfg(target_os = "linux")]
+    app.run_on_main_thread(move || {
+        use gtk::gdk_pixbuf::prelude::*;
+        let result = (|| {
+            let loader = gtk::gdk_pixbuf::PixbufLoader::new();
+            loader.write(&bytes).map_err(|e| e.to_string())?;
+            loader.close().map_err(|e| e.to_string())?;
+            let pixbuf = loader.pixbuf().ok_or("Not an image")?;
+            gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD).set_image(&pixbuf);
+            Ok::<_, String>(())
+        })();
+        let _ = tx.send(result);
+    })
+    .map_err(|e| e.to_string())?;
+    #[cfg(not(target_os = "linux"))]
+    let _ = (app, bytes, tx.send(Err("Not supported".to_string())));
+    rx.await.map_err(|e| e.to_string())?
 }

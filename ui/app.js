@@ -486,6 +486,7 @@ function bubbleFor(m, reactions) {
     } else {
       parts.push(h("div", { class: "attachment" }, fileTile(a, kind)));
     }
+    parts.at(-1).addEventListener("contextmenu", (e) => attachmentMenu(e, a));
   }
   if (text) {
     const only = emojiOnly(text);
@@ -626,8 +627,41 @@ function lightbox(a) {
   }
   // Clicks on the video's controls shouldn't close it; anywhere else (or an image) does
   const box = h("div", { class: "lightbox", onclick: (e) => { if (e.target.tagName !== "VIDEO") closeLightbox(); } }, ...content);
+  box.addEventListener("contextmenu", (e) => attachmentMenu(e, a));
   document.body.append(box);
 }
+
+// ── Attachment menu ──────────────────────────────────────────────
+
+function closeMenu() {
+  document.querySelector(".context-menu")?.remove();
+}
+
+/** Right-click on a photo, video, audio clip or file. */
+function attachmentMenu(e, a) {
+  e.preventDefault();
+  e.stopPropagation();
+  closeMenu();
+  const sending = !a.guid || a.guid.startsWith("local-");
+  const name = a.transferName || "attachment";
+  const run = (fn) => () => { closeMenu(); if (sending) return toast("Still sending; try again in a moment"); fn(); };
+  const items = [
+    ["Open", run(() => openExternally(a))],
+    ["Save As…", run(() => invoke("save_attachment", { guid: a.guid, name }).then((saved) => saved && toast(`Saved ${name}`), toast))],
+  ];
+  if (fileKind(a) === "Image") items.push(["Copy Image", run(() => invoke("copy_image", { guid: a.guid }).then(() => toast("Copied"), toast))]);
+  const menu = h("div", { class: "context-menu" }, items.map(([label, onclick]) => h("button", { onclick }, label)));
+  document.body.append(menu);
+  // Keep it inside the window
+  const { innerWidth: w, innerHeight: hgt } = window;
+  const r = menu.getBoundingClientRect();
+  menu.style.left = `${Math.min(e.clientX, w - r.width - 6)}px`;
+  menu.style.top = `${Math.min(e.clientY, hgt - r.height - 6)}px`;
+}
+
+document.addEventListener("mousedown", (e) => { if (!e.target.closest(".context-menu")) closeMenu(); });
+window.addEventListener("blur", closeMenu);
+$("messages").addEventListener("scroll", closeMenu, { passive: true });
 
 // ── Sending ──────────────────────────────────────────────────────
 
@@ -878,7 +912,7 @@ appWindow.onFocusChanged(({ payload: focused }) => {
 });
 $("search").addEventListener("input", (e) => { state.search = e.target.value; renderChats(); });
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") closeLightbox();
+  if (e.key === "Escape") { closeMenu(); closeLightbox(); }
   if (e.ctrlKey && e.key === "f") { e.preventDefault(); $("search").focus(); }
 });
 // Nothing in the window should navigate the webview

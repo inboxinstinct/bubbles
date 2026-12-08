@@ -90,6 +90,8 @@ pub fn run() {
             commands::paste_clipboard,
             commands::open_url,
             commands::open_attachment,
+            commands::save_attachment,
+            commands::copy_image,
         ])
         .setup(|app| {
             let open = MenuItem::with_id(app, "open", "Open Bubbles", true, None::<&str>)?;
