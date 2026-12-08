@@ -250,3 +250,10 @@ pub async fn stage_bytes(request: tauri::ipc::Request<'_>) -> R<Value> {
         .unwrap_or_else(|| "Attachment".into());
     staged::save_paste(bytes, &name)
 }
+
+/// The files just dropped on the window, staged from their paths like picked files. Empty when
+/// the drop wasn't of files on disk (e.g. an image dragged from a browser).
+#[tauri::command]
+pub fn take_drop() -> Vec<Value> {
+    staged::take_dropped()
+}

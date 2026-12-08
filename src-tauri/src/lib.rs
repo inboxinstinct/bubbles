@@ -88,6 +88,7 @@ pub fn run() {
             commands::pick_files,
             commands::paste_clipboard,
             commands::stage_bytes,
+            commands::take_drop,
             commands::open_url,
             commands::open_attachment,
             commands::save_attachment,
@@ -119,6 +120,25 @@ pub fn run() {
             window.show()?;
             #[cfg(target_os = "linux")]
             update_blur(&window.as_ref().window(), None);
+
+            // Dropped files: GTK gives us their paths (the page only sees contents), so they can be
+            // attached in place like picked files. Tauri's own drop handler is off; see tauri.conf.json.
+            #[cfg(target_os = "linux")]
+            window.with_webview(|webview| {
+                use gtk::prelude::*;
+                webview.inner().connect_drag_data_received(|_, _, _, _, data, _, _| {
+                    let paths: Vec<_> = data
+                        .uris()
+                        .iter()
+                        .filter_map(|u| url::Url::parse(u).ok())
+                        .filter(|u| u.scheme() == "file")
+                        .filter_map(|u| u.to_file_path().ok())
+                        .collect();
+                    if !paths.is_empty() {
+                        staged::set_dropped(paths);
+                    }
+                });
+            })?;
 
             Ok(())
         })

@@ -806,9 +806,10 @@ $("attach").addEventListener("click", async () => {
   addPending(await invoke("pick_files"));
   $("input").focus();
 });
-// Files dragged onto the window. WebKit gives the page their contents but not their paths, so
-// each is sent to Rust, which saves and stages it like any other attachment. (Tauri's native
-// drop handler is off: it misses drops with current WebKitGTK.) Dropping never navigates.
+// Files dragged onto the window. Rust catches their paths from GTK and stages them like picked
+// files; only drops that aren't files on disk (an image from a browser) are sent as contents.
+// (Tauri's native drop handler is off: it misses drops with current WebKitGTK.) Dropping never
+// navigates.
 let dragDepth = 0;
 const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes("Files");
 const endDrag = () => { dragDepth = 0; $("conversation").classList.remove("dropping"); };
@@ -828,7 +829,10 @@ document.addEventListener("drop", async (e) => {
   e.preventDefault();
   endDrag();
   const files = [...(e.dataTransfer?.files || [])];
-  if (!state.active || !files.length) return;
+  if (!state.active) return;
+  const byPath = await invoke("take_drop");
+  if (byPath.length) return addPending(byPath);
+  if (!files.length) return;
   if (files.some((f) => f.size > 20 * 1024 * 1024)) toast("Adding attachment…");
   const staged = [];
   for (const f of files) {

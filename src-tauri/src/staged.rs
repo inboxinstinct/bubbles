@@ -61,3 +61,18 @@ pub fn save_paste(bytes: &[u8], file_name: &str) -> Result<Value, String> {
     std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
     stage(path)
 }
+
+/// Paths of the files in the drag that was last dropped on the window, caught from GTK (see
+/// `lib.rs`); the page sees only their contents. Taken by the UI's drop handler.
+fn dropped() -> &'static Mutex<Vec<PathBuf>> {
+    static DROPPED: OnceLock<Mutex<Vec<PathBuf>>> = OnceLock::new();
+    DROPPED.get_or_init(Default::default)
+}
+
+pub fn set_dropped(paths: Vec<PathBuf>) {
+    *dropped().lock().unwrap() = paths;
+}
+
+pub fn take_dropped() -> Vec<Value> {
+    stage_all(std::mem::take(&mut *dropped().lock().unwrap()))
+}
