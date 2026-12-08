@@ -10,9 +10,8 @@ mod staged;
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, DragDropEvent, Emitter, Manager, WebviewEvent, WindowEvent,
+    AppHandle, Manager, WindowEvent,
 };
-use serde_json::json;
 
 pub struct AppState {
     pub client: tokio::sync::RwLock<Option<api::Client>>,
@@ -88,6 +87,7 @@ pub fn run() {
             commands::notify,
             commands::pick_files,
             commands::paste_clipboard,
+            commands::stage_bytes,
             commands::open_url,
             commands::open_attachment,
             commands::save_attachment,
@@ -121,18 +121,6 @@ pub fn run() {
             update_blur(&window.as_ref().window(), None);
 
             Ok(())
-        })
-        // Files dropped on the window: staged here, so the UI only ever gets ids for them. The webview
-        // reports drops (not the window) on Linux.
-        .on_webview_event(|webview, event| {
-            let WebviewEvent::DragDrop(drop) = event else { return };
-            let msg = match drop {
-                DragDropEvent::Enter { .. } | DragDropEvent::Over { .. } => json!({ "over": true }),
-                DragDropEvent::Leave => json!({ "over": false }),
-                DragDropEvent::Drop { paths, .. } => json!({ "over": false, "files": staged::stage_all(paths.clone()) }),
-                _ => return,
-            };
-            let _ = webview.emit("drop", msg);
         })
         .on_window_event(|window, event| match event {
             // The close button hides to the tray, so messages keep arriving as notifications

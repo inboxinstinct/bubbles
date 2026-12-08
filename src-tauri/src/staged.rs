@@ -42,7 +42,8 @@ pub fn stage_all(paths: impl IntoIterator<Item = PathBuf>) -> Vec<Value> {
         .collect()
 }
 
-/// Pasted images are written here; emptied at startup, by which time they've been sent or dropped.
+/// Pasted and dropped files are written here; emptied at startup, by which time they've been sent
+/// or discarded.
 fn paste_dir() -> Option<PathBuf> {
     crate::media::cache_root().map(|d| d.join("paste"))
 }
