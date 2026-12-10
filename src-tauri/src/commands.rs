@@ -94,8 +94,12 @@ pub async fn get_contacts(state: State<'_, AppState>) -> R<Value> {
 }
 
 /// Async so the D-Bus call runs off the main thread; sync commands block the UI while they run.
+/// Skipped while the chat is open in a focused pop-out window, where the message is already in view.
 #[tauri::command]
-pub async fn notify(app: AppHandle, title: String, body: String) -> R<()> {
+pub async fn notify(app: AppHandle, chat_guid: String, title: String, body: String) -> R<()> {
+    if app.get_webview_window(&chat_window_label(&chat_guid)).is_some_and(|w| w.is_focused().unwrap_or(false)) {
+        return Ok(());
+    }
     app.notification().builder().title(title).body(body).show().map_err(|e| e.to_string())
 }
 
@@ -234,3 +238,34 @@ pub async fn copy_image(app: AppHandle, state: State<'_, AppState>, guid: String
     rx.await.map_err(|e| e.to_string())?
 }
 
+
+/// Window label for a popped-out chat (labels allow only a few characters; GUIDs have `;` and `+`).
+fn chat_window_label(chat_guid: &str) -> String {
+    let id: String = chat_guid.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+    format!("chat-{id}")
+}
+
+/// Open a conversation in its own window, or bring its existing one forward. The window runs the
+/// same UI, which sees `window.__POPOUT__` and shows just that chat.
+#[tauri::command]
+pub async fn open_chat_window(app: AppHandle, chat_guid: String, title: String) -> R<()> {
+    let label = chat_window_label(&chat_guid);
+    if let Some(w) = app.get_webview_window(&label) {
+        let _ = w.unminimize();
+        let _ = w.show();
+        return w.set_focus().map_err(|e| e.to_string());
+    }
+    let guid = serde_json::to_string(&chat_guid).map_err(|e| e.to_string())?;
+    let window = tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::App("index.html".into()))
+        .title(&title)
+        .inner_size(440.0, 640.0)
+        .min_inner_size(360.0, 420.0)
+        .decorations(false)
+        .transparent(true)
+        .visible(false)
+        .disable_drag_drop_handler() // drops are handled in drop.rs
+        .initialization_script(format!("window.__POPOUT__ = {guid};"))
+        .build()
+        .map_err(|e| e.to_string())?;
+    crate::prepare_window(&window).map_err(|e| e.to_string())
+}

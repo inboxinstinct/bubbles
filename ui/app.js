@@ -4,7 +4,9 @@
 
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
-const appWindow = window.__TAURI__.window.getCurrentWindow();
+const appWindow = window.__TAURI__.webviewWindow.getCurrentWebviewWindow();
+// Set (to a chat GUID) in a popped-out conversation window; see open_chat_window in Rust
+const POPOUT = window.__POPOUT__ ?? null;
 
 const $ = (id) => document.getElementById(id);
 const OBJ = "￼"; // attachment placeholder character in message text
@@ -78,6 +80,12 @@ const markSeen = (guid, ts = Date.now()) => {
   seen[guid] = Math.max(seen[guid] || 0, ts);
   store.set("seen", seen);
 };
+// Popped-out chats share this storage: reading a chat there clears its dot in the main window
+window.addEventListener("storage", (e) => {
+  if (e.key !== "seen") return;
+  for (const [guid, ts] of Object.entries(store.get("seen", {}))) seen[guid] = Math.max(seen[guid] || 0, ts);
+  renderChats();
+});
 
 // ── Names & avatars ──────────────────────────────────────────────
 
@@ -268,7 +276,11 @@ function chatRow(chat) {
   const sig = [title, preview, time, selected, unread].join("\0");
   const hit = rowCache.get(chat.guid);
   if (hit?.sig === sig) return hit.el;
-  const el = h("div", { class: `chat-row${selected ? " selected" : ""}`, onclick: () => openChat(chat.guid) },
+  const el = h("div", {
+    class: `chat-row${selected ? " selected" : ""}`,
+    onclick: () => openChat(chat.guid),
+    oncontextmenu: (e) => chatMenu(e, chat),
+  },
     unread ? h("span", { class: "unread-dot" }) : null,
     // Keep the avatar element across rebuilds so its photo isn't decoded again
     hit?.el.querySelector(".avatar") ?? chatAvatar(chat),
@@ -282,6 +294,7 @@ function chatRow(chat) {
 }
 
 function renderChats() {
+  if (POPOUT) return; // no list in a popped-out chat
   const q = state.search.toLowerCase();
   const rows = state.chats
     .filter((c) => !q || chatTitle(c).toLowerCase().includes(q) || previewText(c.lastMessage).toLowerCase().includes(q))
@@ -418,11 +431,14 @@ function renderHeader() {
   const chat = state.chatByGuid.get(state.active);
   if (!chat) return $("conv-header").replaceChildren();
   const subtitle = isGroup(chat) ? `${chat.participants?.length || 0} people` : isSms(chat) ? "Text Message" : "iMessage";
-  $("conv-header").replaceChildren(
+  $("conv-header").replaceChildren(...[
     h("div", { "data-tauri-drag-region": true, style: "display:flex;flex-direction:column;align-items:center;pointer-events:none" },
       h("span", { class: "title" }, chatTitle(chat)),
       h("span", { class: "subtitle" }, subtitle)),
-  );
+    POPOUT ? null : h("button", { class: "icon-btn pop-out", title: "Open in New Window", onclick: () => popOut(chat) },
+      svg('<svg viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-8 8M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4"/></svg>')),
+  ].filter(Boolean));
+  if (POPOUT) document.title = chatTitle(chat);
 }
 
 /** Our own copy of an attachment we sent (or are sending), if we have one. */
@@ -650,6 +666,22 @@ function attachmentMenu(e, a) {
     ["Save As…", run(() => invoke("save_attachment", { guid: a.guid, name }).then((saved) => saved && toast(`Saved ${name}`), toast))],
   ];
   if (fileKind(a) === "Image") items.push(["Copy Image", run(() => invoke("copy_image", { guid: a.guid }).then(() => toast("Copied"), toast))]);
+  showMenu(e, items);
+}
+
+/** Right-click on a conversation in the list. */
+function chatMenu(e, chat) {
+  e.preventDefault();
+  closeMenu();
+  showMenu(e, [["Open in New Window", () => { closeMenu(); popOut(chat); }]]);
+}
+
+function popOut(chat) {
+  invoke("open_chat_window", { chatGuid: chat.guid, title: chatTitle(chat) }).catch(toast);
+}
+
+/** A menu of [label, onclick] at the pointer. */
+function showMenu(e, items) {
   const menu = h("div", { class: "context-menu" }, items.map(([label, onclick]) => h("button", { onclick }, label)));
   document.body.append(menu);
   // Keep it inside the window
@@ -808,7 +840,8 @@ $("attach").addEventListener("click", async () => {
 });
 // Files dragged onto the window: Rust takes the drag on the GTK side, stages the files by path
 // (like picked ones) and reports here (see drop.rs).
-listen("drop", ({ payload: { over, files } }) => {
+// Sent to this window only, so a drop on a pop-out doesn't attach in the main window too
+appWindow.listen("drop", ({ payload: { over, files } }) => {
   $("conversation").classList.toggle("dropping", !!over && !!state.active);
   if (!files) return;
   if (!files.length) toast("Only files can be attached");
@@ -838,12 +871,13 @@ function messageChat(m) {
 }
 
 function notifyFor(chatGuid, m) {
-  if (m.isFromMe || m.itemType) return;
+  // The main window notifies for every chat, including popped-out ones (Rust skips a focused one)
+  if (POPOUT || m.isFromMe || m.itemType) return;
   if (document.hasFocus() && state.active === chatGuid) return;
   const chat = state.chatByGuid.get(chatGuid);
   const sender = nameFor(m.handle?.address);
   const title = chat && isGroup(chat) ? `${sender} · ${chatTitle(chat)}` : sender;
-  invoke("notify", { title, body: previewText(m) || "New message" }).catch(() => {});
+  invoke("notify", { chatGuid, title, body: previewText(m) || "New message" }).catch(() => {});
 }
 
 function onMessage(m, { isNew }) {
@@ -907,7 +941,12 @@ listen("bb", async ({ payload: { type, data } }) => {
 
 // ── Window chrome ────────────────────────────────────────────────
 
-document.querySelectorAll(".traffic button").forEach((b) => b.addEventListener("click", () => appWindow[b.dataset.win]()));
+// The main window hides to the tray; a popped-out chat closes
+if (POPOUT) document.body.classList.add("popout");
+document.querySelectorAll(".traffic button").forEach((b) => b.addEventListener("click", () => {
+  const action = POPOUT && b.dataset.win === "hide" ? "close" : b.dataset.win;
+  appWindow[action]();
+}));
 appWindow.onResized(async () => $("window").classList.toggle("maximized", await appWindow.isMaximized()));
 appWindow.onFocusChanged(({ payload: focused }) => {
   document.body.classList.toggle("unfocused", !focused);
@@ -926,10 +965,15 @@ document.addEventListener("keydown", (e) => {
 // ── Connect ──────────────────────────────────────────────────────
 
 async function start(serverUrl, password) {
-  const info = await invoke("connect", { serverUrl, password: password || null });
+  // A popped-out chat shares the main window's connection; connecting again would restart it
+  const info = POPOUT ? { privateApi: false } : await invoke("connect", { serverUrl, password: password || null });
   state.privateApi = info.privateApi;
   $("connect").hidden = true;
   $("window").hidden = false;
+  if (POPOUT) {
+    await Promise.all([loadChats(), loadContacts()]);
+    return openChat(POPOUT);
+  }
   // Contacts (with their photos) can be slow; show the chats meanwhile and name them after
   await Promise.all([
     loadChats(),

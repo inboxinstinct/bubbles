@@ -213,6 +213,7 @@ body.unfocused .traffic button { background: rgba(255, 255, 255, 0.14); }
 }
 .conv-header {
   height: 52px;
+  position: relative;
   flex: none;
   display: flex;
   align-items: center;
@@ -625,3 +626,10 @@ body.unfocused .traffic button { background: rgba(255, 255, 255, 0.14); }
 }
 .context-menu button { text-align: left; padding: 4px 10px; border-radius: 5px; font-size: 13px; }
 .context-menu button:hover { background: var(--blue); }
+
+/* ── Popped-out conversation ──────────────────────────────────── */
+
+.conv-header .pop-out { position: absolute; right: 12px; top: 12px; }
+body.popout .sidebar { display: none; }
+/* The traffic lights sit over the header's left side; keep the title clear of them */
+body.popout .conv-header { padding-left: 80px; padding-right: 80px; }

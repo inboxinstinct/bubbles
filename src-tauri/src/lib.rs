@@ -20,7 +20,7 @@ pub struct AppState {
     pub socket: tokio::sync::Mutex<Option<socket::Handle>>,
     pub socket_task: tokio::sync::Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
     #[cfg(target_os = "linux")]
-    blur: std::sync::Mutex<Option<blur::Blur>>,
+    blur: std::sync::Mutex<std::collections::HashMap<String, blur::Blur>>,
 }
 
 fn show_main(app: &AppHandle) {
@@ -41,15 +41,31 @@ fn update_blur(window: &tauri::Window, size: Option<tauri::PhysicalSize<u32>>) {
     let scale = window.scale_factor().unwrap_or(1.0);
     let (w, h) = ((size.width as f64 / scale).round() as i32, (size.height as f64 / scale).round() as i32);
     let state = window.state::<AppState>();
-    let mut blur = state.blur.lock().unwrap();
-    if blur.is_none() {
-        *blur = blur::Blur::attach(&gtk_window);
+    let mut blurs = state.blur.lock().unwrap();
+    if !blurs.contains_key(window.label()) {
+        if let Some(b) = blur::Blur::attach(&gtk_window) {
+            blurs.insert(window.label().to_string(), b);
+        }
     }
-    if let Some(b) = blur.as_ref() {
+    if let Some(b) = blurs.get(window.label()) {
         let rounded = !window.is_maximized().unwrap_or(false);
         b.set_size(w, h, rounded);
         gtk_window.queue_draw();
     }
+}
+
+/// Show a new window (main or a popped-out conversation) with its blur, and take file drops on it.
+pub(crate) fn prepare_window(window: &tauri::WebviewWindow) -> tauri::Result<()> {
+    // Shown only now, so the first frame already has its blur
+    window.show()?;
+    #[cfg(target_os = "linux")]
+    {
+        update_blur(&window.as_ref().window(), None);
+        // Files dragged onto the window are attached by path; see drop.rs
+        let (app, label) = (window.app_handle().clone(), window.label().to_string());
+        window.with_webview(move |webview| drop::connect(app, label, webview.inner()))?;
+    }
+    Ok(())
 }
 
 pub fn run() {
@@ -93,6 +109,7 @@ pub fn run() {
             commands::open_attachment,
             commands::save_attachment,
             commands::copy_image,
+            commands::open_chat_window,
         ])
         .setup(|app| {
             let open = MenuItem::with_id(app, "open", "Open Bubbles", true, None::<&str>)?;
@@ -115,24 +132,13 @@ pub fn run() {
                 })
                 .build(app)?;
 
-            // Shown only now, so the first frame already has its blur
-            let window = app.get_webview_window("main").unwrap();
-            window.show()?;
-            #[cfg(target_os = "linux")]
-            update_blur(&window.as_ref().window(), None);
-
-            // Files dragged onto the window are attached by path; see drop.rs
-            #[cfg(target_os = "linux")]
-            {
-                let handle = app.handle().clone();
-                window.with_webview(move |webview| drop::connect(handle, webview.inner()))?;
-            }
-
+            prepare_window(&app.get_webview_window("main").unwrap())?;
             Ok(())
         })
         .on_window_event(|window, event| match event {
-            // The close button hides to the tray, so messages keep arriving as notifications
-            WindowEvent::CloseRequested { api, .. } => {
+            // The main window's close button hides to the tray, so messages keep arriving as
+            // notifications; popped-out conversations just close
+            WindowEvent::CloseRequested { api, .. } if window.label() == "main" => {
                 api.prevent_close();
                 let _ = window.hide();
             }
@@ -140,6 +146,10 @@ pub fn run() {
             WindowEvent::Resized(size) => update_blur(window, Some(*size)),
             #[cfg(target_os = "linux")]
             WindowEvent::ScaleFactorChanged { .. } => update_blur(window, None),
+            #[cfg(target_os = "linux")]
+            WindowEvent::Destroyed => {
+                window.state::<AppState>().blur.lock().unwrap().remove(window.label());
+            }
             _ => {}
         })
         .run(tauri::generate_context!())
