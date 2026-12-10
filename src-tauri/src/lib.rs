@@ -38,6 +38,14 @@ fn show_main(app: &AppHandle) {
 #[cfg(target_os = "linux")]
 fn update_blur(window: &tauri::Window, size: Option<tauri::PhysicalSize<u32>>) {
     use gtk::prelude::*;
+    // GTK only works on the main thread, and from any other thread each of Tauri's window getters
+    // below blocks on the main thread, which could be waiting on the blur lock (a deadlock when a
+    // command opened a pop-out). So always do this on the main thread.
+    if !gtk::is_initialized_main_thread() {
+        let window = window.clone();
+        let _ = window.clone().run_on_main_thread(move || update_blur(&window, size));
+        return;
+    }
     let Ok(gtk_window) = window.gtk_window() else { return };
     // The resize event carries the new size; GTK's own may still be the old one at this point
     let Some(size) = size.or_else(|| window.inner_size().ok()) else { return };
