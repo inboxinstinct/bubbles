@@ -28,6 +28,9 @@ fn show_main(app: &AppHandle) {
         let _ = w.unminimize();
         let _ = w.show();
         let _ = w.set_focus();
+        // Showing it again gave it a new surface, which needs its blur back
+        #[cfg(target_os = "linux")]
+        update_blur(&w.as_ref().window(), None);
     }
 }
 
@@ -42,7 +45,9 @@ fn update_blur(window: &tauri::Window, size: Option<tauri::PhysicalSize<u32>>) {
     let (w, h) = ((size.width as f64 / scale).round() as i32, (size.height as f64 / scale).round() as i32);
     let state = window.state::<AppState>();
     let mut blurs = state.blur.lock().unwrap();
-    if !blurs.contains_key(window.label()) {
+    // None yet, or the window was hidden and shown again and has a new surface
+    if !blurs.get(window.label()).is_some_and(|b| b.is_for(&gtk_window)) {
+        blurs.remove(window.label());
         if let Some(b) = blur::Blur::attach(&gtk_window) {
             blurs.insert(window.label().to_string(), b);
         }
@@ -146,6 +151,9 @@ pub fn run() {
             WindowEvent::Resized(size) => update_blur(window, Some(*size)),
             #[cfg(target_os = "linux")]
             WindowEvent::ScaleFactorChanged { .. } => update_blur(window, None),
+            // Cheap when nothing changed; catches a window re-shown some way other than show_main
+            #[cfg(target_os = "linux")]
+            WindowEvent::Focused(true) => update_blur(window, None),
             #[cfg(target_os = "linux")]
             WindowEvent::Destroyed => {
                 window.state::<AppState>().blur.lock().unwrap().remove(window.label());

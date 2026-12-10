@@ -25,6 +25,9 @@ pub struct Blur {
     compositor: WlCompositor,
     blur: OrgKdeKwinBlur,
     _surface: WlSurface,
+    /// The GTK surface this blur belongs to. GTK destroys a window's surface when it's hidden (to
+    /// the tray) and makes a new one when it's shown, which loses the blur.
+    surface_ptr: usize,
     _queue: wayland_client::EventQueue<State>,
 }
 
@@ -65,6 +68,7 @@ impl Blur {
             if wl_surface.is_null() {
                 return None;
             }
+            let surface_ptr = wl_surface as usize;
             let id = ObjectId::from_ptr(WlSurface::interface(), wl_surface.cast()).ok()?;
             let surface = WlSurface::from_id(&conn, id).ok()?;
 
@@ -74,8 +78,17 @@ impl Blur {
             let compositor: WlCompositor = globals.bind(&qh, 1..=4, ()).ok()?;
             let blur = manager.create(&surface, &qh, ());
 
-            Some(Self { conn, compositor, blur, _surface: surface, _queue: queue })
+            Some(Self { conn, compositor, blur, _surface: surface, surface_ptr, _queue: queue })
         }
+    }
+
+    /// Whether `window` still has the surface this blur was made for.
+    pub fn is_for(&self, window: &gtk::ApplicationWindow) -> bool {
+        window.window().is_some_and(|w| {
+            // SAFETY: as in `attach`; only the pointer value is compared
+            let ptr = unsafe { gdk_wayland_sys::gdk_wayland_window_get_wl_surface(w.as_ptr() as *mut gdk_wayland_sys::GdkWaylandWindow) };
+            ptr as usize == self.surface_ptr
+        })
     }
 
     /// Set the blurred area to the window's rounded rectangle (`width`×`height` logical pixels).
